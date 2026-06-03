@@ -1,0 +1,82 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    // User collection rules
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      // Only the user themselves can write during registration/onboarding, or an admin
+      allow create, update: if isOwner(userId) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Campaign collection rules
+    match /campaigns/{campaignId} {
+      // Anyone can read campaigns (public transparency)
+      allow read: if true;
+      // Only registered and verified organizations can create campaigns
+      allow create: if hasRole('organization') && getUserData().isVerified == true;
+      // Only the creating organization or an admin can update
+      allow update: if (hasRole('organization') && resource.data.orgId == request.auth.uid) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Pledges collection rules (cash, material pledges, skill matches)
+    match /pledges/{pledgeId} {
+      // Pledges are readable by the donor, the receiving organization, or an admin
+      allow read: if isAuthenticated() && (
+        resource.data.donorId == request.auth.uid || 
+        resource.data.orgId == request.auth.uid || 
+        isAdmin()
+      );
+      // Authenticated users can create pledges
+      allow create: if isAuthenticated() && request.resource.data.donorId == request.auth.uid;
+      // Only the pledger (before fulfillment) or organization (to update fulfillment status) or admin can update
+      allow update: if isAuthenticated() && (
+        resource.data.donorId == request.auth.uid || 
+        resource.data.orgId == request.auth.uid || 
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Milestones and evidence rules
+    match /milestones/{milestoneId} {
+      // Milestones and evidence are publicly viewable
+      allow read: if true;
+      // Only the campaign owner organization can write/update milestones
+      allow create, update: if hasRole('organization') && 
+        get(/databases/$(database)/documents/campaigns/$(request.resource.data.campaignId)).data.orgId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // Public Transparency Ledger rules
+    match /ledger/{ledgerId} {
+      // Ledger audit records are strictly read-only for the public, writable only by system or admin
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
